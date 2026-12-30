@@ -23,29 +23,49 @@ st.title("📈 KANHA ANALYSIS")
 st.caption("Zing-style structured options signals | NIFTY 50 + SENSEX | Read-only")
 st.info("Market-data analysis only. No orders are placed. Liquidity/stop clusters are estimates, not visible private orders.")
 
-# Sahi SDK instrument lookup is resolved from the current scrip master, never hard-coded.
-INDEX_CANDIDATES = {
-    "NIFTY 50": ["NIFTY 50", "NIFTY"],
-    "SENSEX": ["SENSEX", "BSE SENSEX"],
+
+# Resolve index instruments from SAHI scrip master using company_name.
+INDEX_COMPANY_NAMES = {
+    "NIFTY 50": ["nifty 50"],
+    "SENSEX": ["sensex", "bse sensex", "s&p bse sensex"],
 }
 
-@st.cache_resource(show_spinner=False)
-def connect_sahi(key, secret):
-    return SahiAPI.from_credentials(
-        key_id=key, secret=secret, scopes=[SahiAPI.SCOPE_MARKETDATA_READ]
-    )
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def resolve_index_id(_api, index_name):
-    errors = []
-    for symbol in INDEX_CANDIDATES[index_name]:
-        try:
-            found = _api.get_instruments_by_symbol(symbol, SahiAPI.EXCHANGE_SEGMENT_NSE if index_name == "NIFTY 50" else SahiAPI.EXCHANGE_SEGMENT_BSE)
-            if found:
-                return int(found[0]["id"]), symbol
-        except Exception as exc:
-            errors.append(f"{symbol}: {type(exc).__name__}")
-    raise RuntimeError("Index instrument lookup failed: " + "; ".join(errors))
+def get_scrip_master(_api):
+    return _api.get_instruments()
+
+
+def resolve_index(_api, index_name):
+    if index_name not in INDEX_COMPANY_NAMES:
+        raise ValueError(f"Unsupported index: {index_name}")
+
+    rows = get_scrip_master(_api)
+    candidates = INDEX_COMPANY_NAMES[index_name]
+
+    matches = [
+        row for row in rows
+        if str(row.get("company_name", "")).strip().lower()
+        in candidates
+        and row.get("id") is not None
+    ]
+
+    if not matches and index_name == "SENSEX":
+        matches = [
+            row for row in rows
+            if "sensex" in str(
+                row.get("company_name", "")
+            ).strip().lower()
+            and row.get("id") is not None
+        ]
+
+    if not matches:
+        raise RuntimeError(
+            f"{index_name} not found in SAHI scrip master."
+        )
+
+    return int(matches[0]["id"]), matches[0]["company_name"]
+
 
 @st.cache_data(ttl=15, show_spinner=False)
 def get_candles(_api, instrument_id, size, start_ms, end_ms):
@@ -264,7 +284,7 @@ for name in ["NIFTY 50","SENSEX"]:
     st.divider()
     st.header(name)
     try:
-        index_id, resolved_symbol = resolve_index_id(api, name)
+        index_id, resolved_symbol = resolve_index(api, name)
         quote = get_quote(api, index_id)
         raw = get_candles(api, index_id, "1m", start, end).get("candles", [])
         one = add_features(candles_frame(raw))
